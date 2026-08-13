@@ -1,29 +1,53 @@
-# Бэкапы и старые версии
-резервная копия*/
-backup*/
-*.bak
-
-# Зависимости
+```
+# Dependencies
 node_modules/
+package-lock.json
 
-# Данные и сессии (КРИТИЧНО!)
-server/data/
-data/
-*.db
-
-# Конфиги с секретами
-server/src/config.js
-.env
-.env.*
-
-# Сборка
-web/dist/
-web/node_modules/
-
-# Логи
+# Logs and temp files
 *.log
-
-# Временные файлы
 *.tmp
+
+# Environment
+.env
+.env.local
+*.env.*
+
+# Editors
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+pip-log.txt
+pip-selfcheck.json
+
+# Build outputs
+dist/
+build/
+*.egg-info/
+.coverage
+coverage/
+htmlcov/
+.nyc_output
+istanbul/
+.mypy_cache/
+.pytest_cache/
+.tox/
+.hypothesis/
+
+# OS generated files
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
 Thumbs.db
+```

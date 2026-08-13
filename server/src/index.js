@@ -311,18 +311,20 @@ function resolveBotId(req, res, next) {
   }
 
   // Создатель — токен из appSessions (создаётся при логине)
-  if (!getData().appSessions?.[token]) {
+  const sessionData = getData().appSessions?.[token];
+  if (!sessionData) {
     return res.status(401).json({ error: 'Нет доступа' });
   }
 
+  // Извлекаем botId из сессии или используем первый бот
   const bots = getData().bots || [];
-  req.botId = req.botId;
+  req.botId = sessionData.botId || (bots.length > 0 ? bots[0].id : null);
   req.isGuest = false;
   next();
 }
 
 function sockOf(req) {
-  return req.isGuest ? getGuestSock(req.botId) : sockOf(req);
+  return req.isGuest ? getGuestSock(req.botId) : getSock(req.botId);
 }
 // ---------- Веб-клиент ----------
 app.get('/api/client/chats', resolveBotId, (req, res) => {
