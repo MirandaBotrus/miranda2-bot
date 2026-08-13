@@ -1,0 +1,29 @@
+# Бэкапы и старые версии
+резервная копия*/
+backup*/
+*.bak
+
+# Зависимости
+node_modules/
+
+# Данные и сессии (КРИТИЧНО!)
+server/data/
+data/
+*.db
+
+# Конфиги с секретами
+server/src/config.js
+.env
+.env.*
+
+# Сборка
+web/dist/
+web/node_modules/
+
+# Логи
+*.log
+
+# Временные файлы
+*.tmp
+.DS_Store
+Thumbs.db
