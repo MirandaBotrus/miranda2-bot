@@ -14,6 +14,8 @@ import { listHistory, updateInHistory } from './approvalsHistory.js';
 import { formatPhone } from './groupUtils.js';
 import { changePoints } from './pointsStore.js';
 import { getGroupState, setGroupState } from './groupStore.js';
+import { countMessage, countApk, getStats, getRangeTop, dayKeysBack } from './statsStore.js';
+import { addPoints } from './ratingStore.js';
 // GUEST
 import { listGuests, findGuestByToken, createGuest, removeGuest } from './guestStore.js';
 import { connectGuest, disconnectGuest, getGuestState, getGuestSock } from './guestSock.js';
@@ -311,18 +313,20 @@ function resolveBotId(req, res, next) {
   }
 
   // Создатель — токен из appSessions (создаётся при логине)
-  if (!getData().appSessions?.[token]) {
+  const sessionData = getData().appSessions?.[token];
+  if (!sessionData) {
     return res.status(401).json({ error: 'Нет доступа' });
   }
 
-  const bots = getData().bots || [];
-  req.botId = req.botId;
+  // Извлекаем botId из сессии или используем первый бот
+   const bots = getData().bots || [];
+  req.botId = bots[0]?.id;
   req.isGuest = false;
   next();
 }
 
 function sockOf(req) {
-  return req.isGuest ? getGuestSock(req.botId) : sockOf(req);
+  return req.isGuest ? getGuestSock(req.botId) : getSock(req.botId);
 }
 // ---------- Веб-клиент ----------
 app.get('/api/client/chats', resolveBotId, (req, res) => {
@@ -888,7 +892,30 @@ app.post('/api/client/star', resolveBotId, (req, res) => {
 
   res.json({ ok: true });
 });
+// ---------- Реакции ----------
+app.post('/api/client/react', resolveBotId, async (req, res) => {
+  const { jid, id, emoji } = req.body || {};
+  const sock = req.isGuest ? getGuestSock(req.botId) : getSock(req.botId);
 
+  if (!sock) return res.status(400).json({ error: 'Бот не подключен' });
+
+  const row = findMessage(req.botId, id);
+  const key = {
+    id,
+    remoteJid: jid,
+    fromMe: Boolean(row?.fromMe),
+    ...(!row?.fromMe && jid.endsWith('@g.us')
+      ? { participant: row?.senderJid }
+      : {})
+  };
+
+  try {
+    await sock.sendMessage(jid, { react: { text: emoji || '', key } });
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
 app.get('/api/client/stars', resolveBotId, (req, res) => {
   const bots = getData().bots || [];
 
@@ -1112,7 +1139,29 @@ app.get('/api/groups/:botId/:groupJid/points', resolveBotId, (req, res) => {
 
   res.json({ users });
 });
+// ---------- Лидерборды APK ----------
 
+app.get('/api/groups/:botId/:groupJid/apk-leaders', resolveBotId, (req, res) => {
+  const today = getRangeTop(req.params.groupJid, dayKeysBack(1, 0));
+  const week = getRangeTop(req.params.groupJid, dayKeysBack(7, 0));
+  const month = getRangeTop(req.params.groupJid, dayKeysBack(30, 0));
+
+  res.json({
+    today: today.slice(0, 10).map((u) => ({ jid: u.jid, apk: u.apk })),
+    week: week.slice(0, 10).map((u) => ({ jid: u.jid, apk: u.apk })),
+    month: month.slice(0, 10).map((u) => ({ jid: u.jid, apk: u.apk }))
+  });
+});
+
+app.post('/api/groups/:botId/:groupJid/apk-reward', resolveBotId, (req, res) => {
+  const { jid, bonus } = req.body || {};
+  
+  if (!jid) return res.status(400).json({ error: 'Укажи участника' });
+  
+  const points = addPoints(req.params.botId, req.params.groupJid, jid, Number(bonus) || 100);
+  
+  res.json({ ok: true, points });
+});
 app.post('/api/groups/:botId/:groupJid/points', resolveBotId, (req, res) => {
   const { phone, jid, delta } = req.body || {};
 
@@ -1280,6 +1329,68 @@ app.patch('/api/admin/:token/features/:featureId', async (req, res) => {
 
   res.json({ ok: true });
 });
+// ---------- ИИ-помощник админ-панели ----------
+app.post('/api/admin/:token/assistant', async (req, res) => {
+  const s = adminSession(req.params.token);
+
+  if (!s) return res.status(403).json({ error: 'Сессия недействительна' });
+
+  const question = String(req.body?.question || '').trim();
+
+  if (!question) return res.status(400).json({ error: 'Нет вопроса' });
+
+  const key =
+    config.groqKey || config.groqApiKey || process.env.GROQ_API_KEY || '';
+
+  if (!key) {
+    return res
+      .status(400)
+      .json({ error: 'Не настроен Groq (groqKey в config.js)' });
+  }
+
+  const feats = [...features.values()].map((f) => ({
+    функция: f.name,
+    описание: f.description || '',
+    команды: (f.menu || []).map((m) => `${m.cmd} — ${m.desc}`)
+  }));
+
+  try {
+    const r = await fetch(
+      'https://api.groq.com/openai/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model: 'llama-3.1-8b-instant',
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Ты — Миранда, дружелюбный помощник внутри админ-панели WhatsApp-бота. ' +
+                'Пользователь — админ группы. Отвечай на русском, коротко (до 6 предложений), по делу. ' +
+                'Переключатели в админ-панели включают/выключают функции бота именно в этой группе. ' +
+                'Если спрашивают про кнопку — объясни, что она делает. ' +
+                `Список функций и команд бота: ${JSON.stringify(feats)}`
+            },
+            { role: 'user', content: question }
+          ],
+          temperature: 0.4
+        })
+      }
+    );
+
+    const d = await r.json();
+
+    if (!r.ok) throw new Error(d?.error?.message || 'Ошибка Groq');
+
+    res.json({ answer: d?.choices?.[0]?.message?.content || 'Не знаю ответа.' });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
 app.post('/api/groups/:botId/:groupJid/antilink', resolveBotId, (req, res) => {
   const key = `${req.params.botId}:${req.params.groupJid}`;
   const { enabled, types, maxWarns, punish } = req.body || {};
@@ -1327,7 +1438,29 @@ app.get('/api/features', resolveBotId, (req, res) => {
 
   res.json({ features: list });
 });
+app.get('/api/features/overrides', resolveBotId, (req, res) => {
+  const data = getData();
+  const bots = {};
+  const groups = {};
 
+  for (const b of data.bots || []) {
+    for (const [fid, ov] of Object.entries(b.features || {})) {
+      if (typeof ov?.enabled === 'boolean') {
+        bots[fid] = (bots[fid] || 0) + 1;
+      }
+    }
+  }
+
+  for (const st of Object.values(data.groupStates || {})) {
+    for (const [fid, ov] of Object.entries(st?.features || {})) {
+      if (typeof ov?.enabled === 'boolean') {
+        groups[fid] = (groups[fid] || 0) + 1;
+      }
+    }
+  }
+
+  res.json({ bots, groups });
+});
 app.patch('/api/features/:id', resolveBotId, (req, res) => {
   const featureId = req.params.id;
   const { enabled } = req.body || {};
@@ -1478,7 +1611,11 @@ app.get('/api/bots/:id/settings', resolveBotId, (req, res) => {
 
   res.json({ settings: getBotSettings(bot) });
 });
-
+app.get('/api/bots/:id/features', resolveBotId, (req, res) => {
+  const bot = getData().bots.find((item) => item.id === req.params.id);
+  if (!bot) return res.status(404).json({ error: 'Бот не найден' });
+  res.json({ features: bot.features || {} });
+});
 app.patch('/api/bots/:id/settings', resolveBotId, (req, res) => {
   const bot = getData().bots.find((item) => item.id === req.params.id);
 
@@ -1550,6 +1687,7 @@ app.patch('/api/bots/:id/settings', resolveBotId, (req, res) => {
 
   res.json({ settings: next });
 });
+
 // ---------- Лотерея ----------
 
 app.get('/api/lottery/:botId/:groupJid', resolveBotId, (req, res) => {
